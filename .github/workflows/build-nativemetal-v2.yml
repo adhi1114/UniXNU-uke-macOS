@@ -142,3 +142,4 @@ jobs:
             out-nmv2/NativeAdrenoMetalV2.sig
           if-no-files-found: error
           retention-days: 14
+# enabled on fork adhi1114/UniXNU-uke-macOS

@@ -207,3 +207,4 @@ jobs:
       - name: Clean up extracted UEFI binaries
         if: always()
         run: rm -rf uefi-uke/Binaries/uke
+# enabled on fork adhi1114/UniXNU-uke-macOS
