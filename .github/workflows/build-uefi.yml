@@ -165,8 +165,63 @@ jobs:
               s = s.replace(old, new, 1)
           p.write_text(s)
           print('ALL 11 UKE.DSC PATCHES APPLIED OK')
+
+          u = Path('uefi-uke/Platforms/Xiaomi/ukePkg/Drivers/UkeUsbLogDxe/UkeUsbLogDxe.c')
+          us = u.read_text()
+          old_ebs = (
+              'UkeUsbHaltOnExitBootServices (\n'
+              '  IN EFI_EVENT  Event,\n'
+              '  IN VOID       *Context\n'
+              '  )\n'
+              '{\n'
+              '  UINT32  Dctl;\n'
+              '\n'
+              '  Dctl = MmioRead32 (UKE_QUD_DWC3_BASE + UKE_QUD_DWC3_DCTL);\n'
+              '  if ((Dctl & UKE_QUD_DCTL_RUN_STOP) != 0) {\n'
+              '    MmioWrite32 (UKE_QUD_DWC3_BASE + UKE_QUD_DWC3_DCTL, Dctl & ~UKE_QUD_DCTL_RUN_STOP);\n'
+              '  }\n'
+              '}'
+          )
+          new_ebs = (
+              'UkeUsbHaltOnExitBootServices (\n'
+              '  IN EFI_EVENT  Event,\n'
+              '  IN VOID       *Context\n'
+              '  )\n'
+              '{\n'
+              '  UINT32  Bcr;\n'
+              '  UINT32  CfgGdscr;\n'
+              '  UINT32  Dctl;\n'
+              '  UINTN   Index;\n'
+              '\n'
+              '  if (PcdGet32 (PcdUkeUsbHandoff) == 0) {\n'
+              '    return;\n'
+              '  }\n'
+              '\n'
+              '  Bcr      = MmioRead32 (UKE_QUD_GCC_BASE + UKE_QUD_GCC_BCR);\n'
+              '  CfgGdscr = MmioRead32 (UKE_QUD_GCC_BASE + UKE_QUD_GCC_CFG_GDSCR);\n'
+              '  if (((CfgGdscr & UKE_QUD_CFG_GDSCR_POWER_UP_COMPLETE) == 0) || ((Bcr & 1U) != 0)) {\n'
+              '    return;\n'
+              '  }\n'
+              '\n'
+              '  for (Index = 0; Index < UKE_QUD_CBCR_REQUIRED; Index++) {\n'
+              '    if ((MmioRead32 (UKE_QUD_GCC_BASE + mQudCbcrOffset[Index]) & UKE_QUD_CBCR_CLK_OFF) != 0) {\n'
+              '      return;\n'
+              '    }\n'
+              '  }\n'
+              '\n'
+              '  Dctl = MmioRead32 (UKE_QUD_DWC3_BASE + UKE_QUD_DWC3_DCTL);\n'
+              '  if ((Dctl & UKE_QUD_DCTL_RUN_STOP) != 0) {\n'
+              '    MmioWrite32 (UKE_QUD_DWC3_BASE + UKE_QUD_DWC3_DCTL, Dctl & ~UKE_QUD_DCTL_RUN_STOP);\n'
+              '  }\n'
+              '}'
+          )
+          cnt = us.count(old_ebs)
+          assert cnt == 1, f'UkeUsbHaltOnExitBootServices: expected 1 match, got {cnt}'
+          u.write_text(us.replace(old_ebs, new_ebs, 1))
+          print('UKEUSBLOGDXE EBS GUARD APPLIED OK')
           PY
           git -C uefi-uke diff Platforms/Xiaomi/ukePkg/uke.dsc
+          git -C uefi-uke diff Platforms/Xiaomi/ukePkg/Drivers/UkeUsbLogDxe/UkeUsbLogDxe.c
 
       - name: Restore cached uke UEFI DXE binaries
         id: uefi-bins-cache
