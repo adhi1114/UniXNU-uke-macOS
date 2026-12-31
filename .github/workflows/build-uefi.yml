@@ -139,6 +139,35 @@ jobs:
           submodules: recursive
           path: uefi-uke
 
+      - name: Disable UkeUsbLogDxe DWC3 hang & Gunyah WDT in uke.dsc
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc')
+          s = p.read_text()
+          repls = [
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbHandoff|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbHandoff|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbSnapshot|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbSnapshot|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbSessionValid|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbSessionValid|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbTimerProbe|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbTimerProbe|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbCoreProbe|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbCoreProbe|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbPhyDump|1', 'gUkePkgTokenSpaceGuid.PcdUkeUsbPhyDump|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbLogHoldSeconds|20', 'gUkePkgTokenSpaceGuid.PcdUkeUsbLogHoldSeconds|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkePanelHoldSeconds|8', 'gUkePkgTokenSpaceGuid.PcdUkePanelHoldSeconds|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkeUsbProbeHoldSeconds|10', 'gUkePkgTokenSpaceGuid.PcdUkeUsbProbeHoldSeconds|0'),
+              ('gUkePkgTokenSpaceGuid.PcdUkePageHoldSeconds|20', 'gUkePkgTokenSpaceGuid.PcdUkePageHoldSeconds|0'),
+              ('UKE_KEEP_GUNYAH_WATCHDOG       = 1', 'UKE_KEEP_GUNYAH_WATCHDOG       = 0'),
+          ]
+          for old, new in repls:
+              cnt = s.count(old)
+              assert cnt == 1, f'{old!r}: expected 1 match, got {cnt}'
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+          print('ALL 11 UKE.DSC PATCHES APPLIED OK')
+          PY
+          git -C uefi-uke diff Platforms/Xiaomi/ukePkg/uke.dsc
+
       - name: Restore cached uke UEFI DXE binaries
         id: uefi-bins-cache
         uses: actions/cache/restore@v4
