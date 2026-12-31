@@ -62,12 +62,73 @@ jobs:
           ref: macos
           path: UniXNU
 
-      - name: Init DarwinBoot submodule (DarwinBootPkg)
+      - name: Init DarwinBoot r16-uke@510e17dc + 16K alignment & PoC clean (DarwinBootPkg)
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          git submodule update --init --depth 1 drivers/DarwinBoot
+          rm -rf drivers/DarwinBoot package/DarwinBootPkg
+          git clone --branch r16-uke https://github.com/TongHuaQWQ/DarwinBoot.git drivers/DarwinBoot
+          git -C drivers/DarwinBoot checkout --detach 510e17dc
           cp -R drivers/DarwinBoot/DarwinBootPkg package/DarwinBootPkg
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def sub_one(text, old, new, label):
+              cnt = text.count(old)
+              assert cnt == 1, f'{label}: expected 1 match, got {cnt}'
+              return text.replace(old, new, 1)
+
+          dc = Path('package/DarwinBootPkg/Driver/DarwinBoot.c')
+          s = dc.read_text()
+          s = sub_one(s, '#define BLOCK_SIZE         SIZE_2MB', '#define BLOCK_SIZE         SIZE_32MB', 'BLOCK_SIZE')
+          old_gm = (
+              '  for (Attempt = 0; Attempt < 3; Attempt++) {\n'
+              '    *Size = *Capacity;\n'
+              '    Status = gBS->GetMemoryMap (Size, *Map, Key, Stride, &Version);\n'
+              '    if (Status != EFI_BUFFER_TOO_SMALL) { return Status; }\n'
+              '    if (*Map != NULL) { FreePool (*Map); }\n'
+              '    *Capacity = *Size + 48 * sizeof (EFI_MEMORY_DESCRIPTOR);'
+          )
+          new_gm = (
+              '  for (Attempt = 0; Attempt < 16; Attempt++) {\n'
+              '    *Size = *Capacity;\n'
+              '    Status = gBS->GetMemoryMap (Size, *Map, Key, Stride, &Version);\n'
+              '    if (Status != EFI_BUFFER_TOO_SMALL) { return Status; }\n'
+              '    if (*Map != NULL) { FreePool (*Map); }\n'
+              '    *Capacity = *Size + 256 * sizeof (EFI_MEMORY_DESCRIPTOR);'
+          )
+          s = sub_one(s, old_gm, new_gm, 'GetMap')
+          s = sub_one(s, '  Layout->Tree = Layout->Args + EFI_PAGE_SIZE;', '  Layout->Tree = Layout->Args + SIZE_16KB;', 'PlaceImage.Tree')
+          s = sub_one(s, '  Layout->Ramdisk = ALIGN_VALUE (Layout->Tree + TreeSize, EFI_PAGE_SIZE);', '  Layout->Ramdisk = ALIGN_VALUE (Layout->Tree + TreeSize, SIZE_16KB);', 'PlaceImage.Ramdisk')
+          s = sub_one(s, '  Layout->TrustCache = Layout->Ramdisk + RamdiskBytes;', '  Layout->TrustCache = ALIGN_VALUE (Layout->Ramdisk + RamdiskBytes, SIZE_16KB);', 'PlaceImage.TrustCache')
+          dc.write_text(s)
+
+          es = Path('package/DarwinBootPkg/Driver/Entry.S')
+          e = es.read_text()
+          e = sub_one(e, 'ASM_FUNC(DarwinEnter)\n  msr daifset, #15', 'ASM_FUNC(DarwinEnter)\n.Ldarwin_enter_start:\n  msr daifset, #15', 'Entry.start')
+          old_poc = '  ic iallu\n  dsb sy\n  isb\n  mrs x4, sctlr_el1'
+          new_poc = (
+              '  ic iallu\n  dsb sy\n  isb\n'
+              '  // Ensure DarwinEnter instructions reach PoC before disabling caches/MMU.\n'
+              '  adr x8, .Ldarwin_enter_start\n'
+              '  adr x9, .Ldarwin_enter_end\n'
+              '  bic x8, x8, x7\n'
+              '6:\n'
+              '  dc cvac, x8\n'
+              '  add x8, x8, x6\n'
+              '  cmp x8, x9\n'
+              '  b.lo 6b\n'
+              '  dsb sy\n'
+              '  mrs x4, sctlr_el1'
+          )
+          e = sub_one(e, old_poc, new_poc, 'Entry.poc')
+          e = sub_one(e, '  br x1\n', '  br x1\n.Ldarwin_enter_end:\n', 'Entry.end')
+          es.write_text(e)
+          print('ALL DARWINBOOT 16K PATCHES APPLIED OK')
+          PY
+          grep -n 'BLOCK_SIZE\|SIZE_16KB' package/DarwinBootPkg/Driver/DarwinBoot.c | head -n 20
+          grep -n 'Ldarwin_enter' package/DarwinBootPkg/Driver/Entry.S
+          git -C drivers/DarwinBoot log -1 --oneline
           ls -la package/DarwinBootPkg/Driver/DarwinBoot.inf
 
       - name: Check out uefi-uke with submodules
