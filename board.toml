@@ -110,8 +110,8 @@ board_id = 4
 # The raw image for the userdata partition: the OS and SystemOS disk images of the IPSW behind a manifest.
 # first_lba and last_lba are the GPT entry "userdata" of LUN 0, read from the tablet.
 [userdata]
-first_lba = 0x2d3000
-last_lba = 0x38417fa             # this unit: 58,988,539 x 4096 B = 225.0 GiB (12 GB reference: 0x3b147fa)
+first_lba = 0x2494800
+last_lba = 0x3b147fa             # dual-boot sda33 "ipados": 23,592,955 x 4096 B = 90.00 GiB
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
@@ -207,7 +207,7 @@ tables_in_userdata = true
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
-data_gib = 192
+data_gib = 70
 skip_setup = false
 # gpu_addon = false
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]

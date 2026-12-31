@@ -1,19 +1,12 @@
 name: build-uke-data-seed
 
-# Build the macOS 27.3 (26C5035r) APFS Data seed for Xiaomi Pad 7 (uke) sized to
-# 192 GiB so it fits cleanly inside uke's 225.02 GiB userdata partition alongside
-# the ~16.4 GiB macOS root image and 1 GiB log reserve (192 + 16.4 + 1 = 209.4 GiB
-# < 225.02 GiB; the upstream sheng 210 GiB seed overlapped uke's root image).
-# Uses CONFIG_XNU_OWNER_DATA_VOLUME_UUID so the resulting data.dbr drops straight
-# into existing kernels without a kernel rebuild.
-
 on:
   workflow_dispatch:
     inputs:
       data_gib:
-        description: "Logical APFS container size in GiB (recommended: 128GB->80, 256GB->192, 512GB->400; must leave >=20 GiB for macOS root + logs)"
+        description: "Logical APFS container size in GiB"
         required: false
-        default: "192"
+        default: "70"
       volume_uuid:
         description: "CONFIG_XNU_OWNER_DATA_VOLUME_UUID"
         required: false
@@ -67,7 +60,7 @@ jobs:
           set -euo pipefail
           ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
 
-      - name: Build the ${{ inputs.data_gib || '192' }} GiB macOS Data seed
+      - name: Build customized ${{ inputs.data_gib || '70' }} GiB macOS Data seed + dualboot extras
         working-directory: UniXNU
         run: |
           set -euo pipefail
@@ -81,21 +74,89 @@ jobs:
           esac
           test -f "$OS"
           echo "OS image: $OS"
-          # Sync official UniXNU/UniXNU scripts/seed-data-grow.py (adds wait_for_container 30s retry on macos-26).
+
+          # Sync official seed-data-grow.py retry helper
           curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+
+          # Inject customize-dualboot-data-seed.py hook right before remove_volume_logs(mount)
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/make-macos-data-seed.py')
+          txt = p.read_text()
+          anchor = "            with new_volume(raw, '512m') as mount:\n                subprocess.run(['ditto', scratch, mount], check=True)\n                remove_volume_logs(mount)"
+          assert txt.count(anchor) == 1, 'anchor mismatch in make-macos-data-seed.py'
+          hook = (
+              "            with new_volume(raw, '512m') as mount:\n"
+              "                subprocess.run(['ditto', scratch, mount], check=True)\n"
+              "                subprocess.run([sys.executable, str(ROOT.parent / 'UniXNU-uke/scripts/customize-dualboot-data-seed.py'), '--mount', str(mount), '--device', str(ROOT.parent / 'UniXNU-uke'), '--user', 'unixnu'], check=True)\n"
+              "                remove_volume_logs(mount)"
+          )
+          p.write_text(txt.replace(anchor, hook, 1))
+          print('OK: patched make-macos-data-seed.py with dual-boot hook')
+          PY
+
           mkdir -p build/macos-data-seed
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
-            --gib "${{ inputs.data_gib || '192' }}" \
-            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}"
+            --gib "${{ inputs.data_gib || '70' }}" \
+            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}" \
+            --skip-setup \
+            --user unixnu:unixnu \
+            --auto-login
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+
+          # Also build macOS 27.3 boot shims (16K signed) and QcaBluetooth userspace (BlueTool + bluetoothd + QcaBTType0.dylib)
+          mkdir -p build/dualboot-extras/bootshim build/dualboot-extras/bin build/dualboot-extras/sbin build/dualboot-extras/lib
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          xcrun --sdk macosx clang -target arm64e-apple-macos27.0 -isysroot "$SDK" -O2 -Wall -Werror \
+            scripts/macos-boot-shims/apfs_boot_util.c -o build/dualboot-extras/bootshim/apfs_boot_util
+          codesign --force --sign - --pagesize 16384 --identifier org.unixnu.apfs_boot_util build/dualboot-extras/bootshim/apfs_boot_util
+          codesign --verify --strict build/dualboot-extras/bootshim/apfs_boot_util
+
+          xcrun --sdk macosx clang -target arm64e-apple-macos27.0 -isysroot "$SDK" -Os -Wall -Wextra -Werror \
+            -fblocks -framework CoreFoundation scripts/absent-service/absentd.c -o build/dualboot-extras/bin/unixnu-absentd
+          codesign --force --sign - --pagesize 16384 --identifier org.unixnu.absentd build/dualboot-extras/bin/unixnu-absentd
+          codesign --verify --strict build/dualboot-extras/bin/unixnu-absentd
+
+          MNT=/tmp/os-bt-mnt
+          mkdir -p "$MNT"
+          hdiutil attach -readonly -nobrowse -noverify -mountpoint "$MNT" "$OS"
+          python3 ../UniXNU-uke/drivers/QcaBluetooth/tools/build-userland.py /tmp/bt-out --bluetoothd "$MNT/usr/sbin/bluetoothd" --os macos27
+          hdiutil detach "$MNT"
+          cp /tmp/bt-out/bin/BlueTool build/dualboot-extras/sbin/BlueTool
+          cp /tmp/bt-out/bin/bluetoothd build/dualboot-extras/sbin/bluetoothd
+          cp /tmp/bt-out/lib/QcaBTType0.dylib build/dualboot-extras/lib/QcaBTType0.dylib
+          cp /tmp/bt-out/report.json build/dualboot-extras/bt-report.json
+
+          python3 - <<'PY'
+          import json, re, subprocess
+          from pathlib import Path
+          out = Path('build/dualboot-extras')
+          hashes = {}
+          for rel in ('bootshim/apfs_boot_util', 'bin/unixnu-absentd', 'sbin/BlueTool', 'sbin/bluetoothd', 'lib/QcaBTType0.dylib'):
+              p = out / rel
+              err = subprocess.run(['codesign', '--display', '--verbose=4', str(p)], check=True, capture_output=True, text=True).stderr
+              cd = re.search(r'^CDHash=([0-9a-f]{40})$', err, re.M).group(1)
+              ps = re.search(r'^Page size=(\d+)$', err, re.M)
+              hashes[rel] = {'cdhash': cd, 'bytes': p.stat().st_size, 'page_size': int(ps.group(1)) if ps else None}
+          (out / 'cdhashes.json').write_text(json.dumps(hashes, indent=2) + '\n')
+          print(json.dumps(hashes, indent=2))
+          PY
 
       - name: Upload the macOS Data seed
         uses: actions/upload-artifact@v4
         with:
-          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          name: uke-macos-data-seed-${{ inputs.data_gib || '70' }}g
           path: |
             UniXNU/build/macos-data-seed/data.dbr
             UniXNU/build/macos-data-seed/data.dbr.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload dualboot extras (boot shims + BT userspace)
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-macos-dualboot-extras
+          path: UniXNU/build/dualboot-extras/
           if-no-files-found: error
           retention-days: 14
